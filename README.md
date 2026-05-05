@@ -298,7 +298,17 @@ Implicit session: session { "id" : UUID("911e2ecf-53e9-4d27-96aa-42fb5774913e") 
 MongoDB server version: 4.4.30
 6
 
+
 ```
+После переноса БД на VM-www-db (192.168.21.21):
+В .env файлах на VM-app указан новый адрес БД:
+```bash
+MONGO_URL=mongodb://192.168.21.21:27017/reaction
+MONGO_OPLOG_URL=mongodb://192.168.21.21:27017/local
+```
+На VM-www-db порт 27017 проброшен из контейнера на хост:
+
+Схема: Приложение → TCP/IP → VM-www-db:27017 → Docker → контейнер MongoDB
 ## Настройка ssl
 Выпускаем сертификат на vm-www-db
 ```bash
