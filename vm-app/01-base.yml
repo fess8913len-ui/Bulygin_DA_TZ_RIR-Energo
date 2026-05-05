@@ -1,0 +1,112 @@
+---
+- name: Этап 1 - Базовая настройка
+  hosts: vm-app
+  become: yes
+
+  tasks:
+    - name: Установка базовых пакетов
+      package:
+        name:
+          - firewalld
+          - curl
+          - wget
+          - yum-utils
+          - git
+          - make
+        state: present
+
+    - name: Запуск firewalld
+      systemd:
+        name: firewalld
+        state: started
+        enabled: yes
+
+    - name: Открыть порты для приложений
+      firewalld:
+        port: "{{ item }}"
+        permanent: yes
+        immediate: yes
+        state: enabled
+      loop:
+        - "22/tcp"      # SSH
+        - "4000/tcp"    # Storefront
+        - "4080/tcp"    # Admin panel
+        - "3000/tcp"    # GraphQL API
+        - "27017/tcp"   # Mongodb
+
+
+    - name: Проверка правил firewall
+      command: firewall-cmd --list-ports
+      register: firewall_ports
+      changed_when: false
+
+    - name: Вывод правил
+      debug:
+        msg: "Открыты порты: {{ firewall_ports.stdout }}"
+
+    # ============ УСТАНОВКА DOCKER (НОВАЯ ВЕРСИЯ) ============
+    - name: Добавление официального репозитория Docker
+      get_url:
+        url: https://download.docker.com/linux/centos/docker-ce.repo
+        dest: /etc/yum.repos.d/docker-ce.repo
+
+    - name: Установка Docker и Docker Compose Plugin
+      package:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-compose-plugin
+        state: present
+
+    - name: Запуск Docker
+      systemd:
+        name: docker
+        state: started
+        enabled: yes
+
+    - name: Добавление пользователя в группу docker
+      user:
+        name: user
+        groups: docker
+        append: yes
+
+   # ============ УСТАНОВКА DOCKER COMPOSE V2 ============
+    - name: Загрузка Docker Compose v2
+      get_url:
+        url: https://github.com/docker/compose/releases/download/v2.28.1/docker-compose-linux-x86_64
+        dest: /usr/local/bin/docker-compose
+        mode: '0755'
+        owner: root
+        group: root
+
+    - name: Создание симлинка в /usr/bin
+      file:
+        src: /usr/local/bin/docker-compose
+        dest: /usr/bin/docker-compose
+        state: link
+        force: yes
+
+    # ============ ПРОВЕРКА ВЕРСИЙ ============
+    - name: Проверка версии Docker
+      command: docker --version
+      register: docker_version
+      changed_when: false
+
+    - name: Проверка версии Docker Compose (плагин)
+      command: docker compose version
+      register: compose_plugin_version
+      changed_when: false
+
+    - name: Проверка совместимости (docker-compose)
+      command: docker-compose --version
+      register: compose_legacy_version
+      changed_when: false
+      ignore_errors: yes
+
+    - name: Вывод версий
+      debug:
+        msg:
+          - "✅ Docker: {{ docker_version.stdout }}"
+          - "✅ Docker Compose (plugin): {{ compose_plugin_version.stdout }}"
+          - "✅ docker-compose (symlink): {{ compose_legacy_version.stdout | default('работает через symlink') }}"

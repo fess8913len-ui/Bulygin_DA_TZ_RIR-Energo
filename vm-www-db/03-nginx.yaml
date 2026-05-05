@@ -1,0 +1,185 @@
+---
+- name: Этап 3 - reverse proxy с поддоменами
+  hosts: vm-www-db
+  become: yes
+  become_user: root
+  vars:
+    vm_app_internal_ip: "{{ groups['vm-app'][0] }}"
+    vm_www_db_internal_ip: "{{ groups['vm-www-db'][0] }}"
+
+  tasks:
+    - name: Reset connection to apply group changes
+      meta: reset_connection
+
+    - name: Установка пакетов для управления SELinux
+      package:
+        name:
+          - policycoreutils-python-utils
+          - libselinux-python3
+        state: present
+
+    - name: Разрешить nginx сетевые подключения
+      seboolean:
+        name: httpd_can_network_connect
+        state: yes
+        persistent: yes
+
+    - name: Разрешить nginx подключения к базам данных
+      seboolean:
+        name: httpd_can_network_connect_db
+        state: yes
+        persistent: yes
+
+    - name: Проверка статуса SELinux
+      command: getenforce
+      register: selinux_status
+      changed_when: false
+
+    - name: Вывод статуса SELinux
+      debug:
+        msg: "SELinux статус: {{ selinux_status.stdout }}"
+
+
+    # ============ ПЕРЕЗАПИСЬ NGINX.CONF ============
+    - name: Создание чистого nginx.conf
+      copy:
+        dest: /etc/nginx/nginx.conf
+        content: |
+          user nginx;
+          worker_processes auto;
+          error_log /var/log/nginx/error.log;
+          pid /run/nginx.pid;
+
+          include /usr/share/nginx/modules/*.conf;
+
+          events {
+              worker_connections 1024;
+          }
+
+          http {
+              log_format  main  '$remote_addr - $remote_user [$time_local] "$request" '
+                                '$status $body_bytes_sent "$http_referer" '
+                                '"$http_user_agent" "$http_x_forwarded_for"';
+
+              access_log  /var/log/nginx/access.log  main;
+
+              sendfile            on;
+              tcp_nopush          on;
+              tcp_nodelay         on;
+              keepalive_timeout   65;
+              types_hash_max_size 4096;
+
+              include             /etc/nginx/mime.types;
+              default_type        application/octet-stream;
+
+              include /etc/nginx/conf.d/*.conf;
+          }
+        mode: '0644'
+      notify: restart nginx
+
+    # ============ КОНФИГУРАЦИЯ REVERSE PROXY С ПОДДОМЕНАМИ ============
+    - name: Создание конфигурации nginx для reverse proxy
+      copy:
+        dest: /etc/nginx/conf.d/reaction.conf
+        content: |
+          # Health check endpoint
+          server {
+              listen 80 default_server;
+              server_name _;
+
+              location /ping {
+                  access_log off;
+                  return 200 "OK\n";
+                  add_header Content-Type text/plain;
+              }
+
+              location / {
+                  return 404;
+              }
+          }
+
+          # Storefront (магазин) - reaction.local
+          server {
+              listen 80;
+              server_name reaction.local;
+
+              location / {
+                  proxy_pass http://{{ vm_app_internal_ip }}:4000;
+                  proxy_set_header Host $host;
+                  proxy_set_header X-Real-IP $remote_addr;
+                  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+                  proxy_http_version 1.1;
+                  proxy_set_header Upgrade $http_upgrade;
+                  proxy_set_header Connection "upgrade";
+              }
+          }
+
+          # Админка - admin.reaction.local
+          server {
+              listen 80;
+              server_name admin.reaction.local;
+
+              proxy_buffer_size 256k;
+              proxy_buffers 8 512k;
+              proxy_busy_buffers_size 512k;
+
+              location / {
+                  proxy_pass http://{{ vm_app_internal_ip }}:4080;
+                  proxy_set_header Host $host;
+                  proxy_set_header X-Real-IP $remote_addr;
+                  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+                  proxy_http_version 1.1;
+                  proxy_set_header Upgrade $http_upgrade;
+                  proxy_set_header Connection "upgrade";
+                  proxy_buffer_size 256k;
+                  proxy_buffers 8 512k;
+                  proxy_busy_buffers_size 512k;
+                  proxy_hide_header Content-Security-Policy;
+              }
+          }
+
+          # GraphQL API - api.reaction.local
+          server {
+              listen 80;
+              server_name api.reaction.local;
+
+              location /graphql {
+                  proxy_pass http://{{ vm_app_internal_ip }}:3000/graphql;
+                  proxy_set_header Host $host;
+                  proxy_set_header X-Real-IP $remote_addr;
+              }
+
+              location / {
+                  return 404;
+              }
+          }
+        mode: '0644'
+      notify: restart nginx
+
+    - name: Удаление default nginx конфигурации
+      file:
+        path: /etc/nginx/conf.d/default.conf
+        state: absent
+      ignore_errors: yes
+
+    - name: Запуск и включение nginx
+      systemd:
+        name: nginx
+        state: started
+        enabled: yes
+
+    - name: Проверка nginx (ping)
+      uri:
+        url: http://localhost/ping
+        return_content: yes
+      register: nginx_check
+
+    - name: Результат проверки nginx
+      debug:
+        msg: "✅ nginx reverse proxy работает: {{ nginx_check.content }}"
+
+  handlers:
+    - name: restart nginx
+      systemd:
+        name: nginx
+        state: restarted

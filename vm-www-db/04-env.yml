@@ -1,0 +1,30 @@
+---
+- name: Этап 3 - Смена настроек админки для доступа через прокси
+  hosts: vm-app
+  become: yes
+  become_user: root
+  vars:
+    external_ip: "{{ groups['vm-www-db'][0] }}"
+  tasks:
+#правим .env
+    - name: Configure Admin .env
+      lineinfile:
+        path: /home/user/reaction-development-platform/reaction-admin/.env
+        regexp: "^{{ item.key }}="
+        line: "{{ item.key }}={{ item.value }}"
+        create: yes
+      loop:
+        - { key: "ROOT_URL", value: "http://{{ external_ip }}:4080" }
+        - { key: "PUBLIC_GRAPHQL_API_URL_HTTP", value: "http://{{ external_ip }}/graphql" }
+        - { key: "PUBLIC_GRAPHQL_API_URL_WS", value: "ws://{{ external_ip }}/graphql" }
+        - { key: "PUBLIC_STOREFRONT_HOME_URL", value: "http://{{ external_ip }}" }
+        - { key: "PUBLIC_FILES_BASE_URL", value: "http://{{ external_ip }}" }
+        - { key: "PUBLIC_I18N_BASE_URL", value: "http://{{ external_ip }}" }
+
+    # Перезапуск только админки (быстрее)
+    - name: Restart only admin container
+      shell: |
+        cd /home/user/reaction-development-platform/reaction-admin
+        docker-compose down
+        docker-compose up -d
+      changed_when: false

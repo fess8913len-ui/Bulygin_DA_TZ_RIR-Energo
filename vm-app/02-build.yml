@@ -1,0 +1,110 @@
+---
+- name: Clone and build Reaction Commerce
+  hosts: vm-app
+  become: yes
+  become_user: user
+  vars:
+    external_ip: "{{ inventory_hostname }}"
+
+  tasks:
+##Переподключаем  сессию чтобы точно применились права
+    - name: Reset connection to apply group changes
+      meta: reset_connection
+    - name: Show external IP
+      debug:
+        msg: "External IP: {{ external_ip }}"
+# Клонируем репозиторий
+    - name: Clone reaction-development-platform
+      git:
+        repo: https://github.com/reactioncommerce/reaction-development-platform.git
+        dest: /home/user/reaction-development-platform
+        version: v4.0.0
+#запускаем процесс сборки
+    - name: Run make init
+      command: make init
+      args:
+        chdir: /home/user/reaction-development-platform
+      environment:
+        PATH: "/usr/local/bin:/usr/bin:/bin"
+      async: 1800
+      poll: 30
+#правим .env 
+    - name: Configure API .env
+      lineinfile:
+        path: /home/user/reaction-development-platform/reaction/.env
+        regexp: "^{{ item.key }}="
+        line: "{{ item.key }}={{ item.value }}"
+        create: yes
+      loop:
+        - { key: "ROOT_URL", value: "http://{{ external_ip }}:3000" }
+        - { key: "MONGO_URL", value: "mongodb://mongo:27017/reaction" }
+
+    - name: Configure Admin .env
+      lineinfile:
+        path: /home/user/reaction-development-platform/reaction-admin/.env
+        regexp: "^{{ item.key }}="
+        line: "{{ item.key }}={{ item.value }}"
+        create: yes
+      loop:
+        - { key: "ROOT_URL", value: "http://{{ external_ip }}:4080" }
+        - { key: "PUBLIC_GRAPHQL_API_URL_HTTP", value: "http://{{ external_ip }}:3000/graphql" }
+        - { key: "PUBLIC_GRAPHQL_API_URL_WS", value: "ws://{{ external_ip }}:3000/graphql" }
+        - { key: "PUBLIC_STOREFRONT_HOME_URL", value: "http://{{ external_ip }}:4000" }
+        - { key: "PUBLIC_FILES_BASE_URL", value: "http://{{ external_ip }}:3000" }
+        - { key: "PUBLIC_I18N_BASE_URL", value: "http://{{ external_ip }}:3000" }
+
+    - name: Configure Storefront .env
+      lineinfile:
+        path: /home/user/reaction-development-platform/example-storefront/.env
+        regexp: "^{{ item.key }}="
+        line: "{{ item.key }}={{ item.value }}"
+        create: yes
+      loop:
+        - { key: "CANONICAL_URL", value: "http://{{ external_ip }}:4000" }
+        - { key: "EXTERNAL_GRAPHQL_URL", value: "http://{{ external_ip }}:3000/graphql" }
+        - { key: "BUILD_GRAPHQL_URL", value: "http://{{ external_ip }}:3000/graphql" }
+# Перезапускаем контейнеры чтобы они запустились с нужными перемеными
+    - name: Stop all containers
+      command: make stop
+      args:
+        chdir: /home/user/reaction-development-platform
+      ignore_errors: yes
+
+    - name: Wait for all containers to stop
+      shell: |
+        for i in {1..30}; do
+          if ! docker ps | grep -qE "reaction_|example-storefront"; then
+            echo "All containers stopped after $i seconds"
+            exit 0
+          fi
+          sleep 1
+        done
+        echo "Warning: Some containers still running after 30 seconds"
+      changed_when: false
+
+    - name: Force stop any remaining containers
+      shell: |
+        docker stop $(docker ps -q --filter "name=reaction_") 2>/dev/null || true
+        docker stop example-storefront_web_1 2>/dev/null || true
+      ignore_errors: yes
+      
+
+    - name: Start all containers with new .env
+      command: make start
+      args:
+        chdir: /home/user/reaction-development-platform
+      environment:
+        PATH: "/usr/local/bin:/usr/bin:/bin"
+
+    - name: Wait for containers to be ready
+      pause:
+        seconds: 30
+
+    - name: Check containers
+      command: docker ps
+      register: containers
+      changed_when: false
+
+    - name: Show containers
+      debug:
+        msg: "{{ containers.stdout_lines }}"

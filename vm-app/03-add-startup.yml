@@ -1,0 +1,37 @@
+---
+- name: Настройка автозагрузки Reaction Commerce (как root)
+  hosts: vm-app
+  become: yes
+  become_user: root
+
+  tasks:
+    - name: Создание systemd сервиса для Reaction
+      copy:
+        dest: /etc/systemd/system/reaction.service
+        content: |
+          [Unit]
+          Description=Reaction Commerce Platform
+          After=docker.service
+          Requires=docker.service
+
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          User=user
+          Group=docker
+          WorkingDirectory=/home/user/reaction-development-platform
+          ExecStart=/usr/bin/make start
+          ExecStop=/usr/bin/make stop
+          StandardOutput=journal
+          StandardError=journal
+
+          [Install]
+          WantedBy=multi-user.target
+        mode: '0644'
+
+    - name: Reload systemd and enable service
+      systemd:
+        name: reaction
+        enabled: yes
+        state: started
+        daemon_reload: yes

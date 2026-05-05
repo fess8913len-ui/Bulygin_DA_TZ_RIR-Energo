@@ -1,0 +1,69 @@
+---
+- name: Перенос MongoDB с VM-app на VM-www-db
+  hosts: vm-app
+  become: yes
+  vars:
+    vm_app_ip: "{{ groups['vm-app'][0] }}"
+    vm_www_db_public_ip: "{{ groups['vm-www-db'][0] }}"
+    vm_www_db_local_ip: "{{ groups['vm-www-db'][0] }}"
+    mongo_container: "reaction-mongo-1"
+
+  tasks:
+    - name: Экспорт данных на VM-app
+      shell: |
+        docker exec {{ mongo_container }} mongodump --out /tmp/mongodump
+        docker cp {{ mongo_container }}:/tmp/mongodump /tmp/mongodump
+        tar -czf /tmp/mongodump.tar.gz -C /tmp mongodump
+
+    - name: Проверка, что архив создан
+      stat:
+        path: /tmp/mongodump.tar.gz
+      register: dump_stat
+
+    - name: Копирование архива на локальную машину
+      fetch:
+        src: /tmp/mongodump.tar.gz
+        dest: /tmp/
+        flat: yes
+      when: dump_stat.stat.exists
+
+    - name: Копирование архива на VM-www-db
+      shell: |
+        scp -i ~/.ssh/foryandex -o StrictHostKeyChecking=no /tmp/mongodump.tar.gz user@{{ vm_www_db_public_ip }}:/tmp/
+      delegate_to: localhost
+      when: dump_stat.stat.exists
+
+    - name: Распаковка и импорт на VM-www-db
+      shell: |
+        ssh -i ~/.ssh/foryandex -o StrictHostKeyChecking=no user@{{ vm_www_db_public_ip }} "
+          cd /tmp
+          tar -xzf mongodump.tar.gz
+          docker cp /tmp/mongodump mongodb:/tmp/mongodump
+          docker exec mongodb mongorestore --drop /tmp/mongodump
+        "
+      delegate_to: localhost
+      when: dump_stat.stat.exists
+
+    - name: Обновление MONGO_URL в API
+      lineinfile:
+        path: /home/user/reaction-development-platform/reaction/.env
+        regexp: '^MONGO_URL='
+        line: 'MONGO_URL=mongodb://{{ vm_www_db_local_ip }}:27017/reaction'
+
+    - name: Обновление MONGO_URL в Admin
+      lineinfile:
+        path: /home/user/reaction-development-platform/reaction-admin/.env
+        regexp: '^MONGO_URL='
+        line: 'MONGO_URL=mongodb://{{ vm_www_db_local_ip }}:27017/reaction'
+
+    - name: Обновление MONGO_OPLOG_URL в Admin
+      lineinfile:
+        path: /home/user/reaction-development-platform/reaction-admin/.env
+        regexp: '^MONGO_OPLOG_URL='
+        line: 'MONGO_OPLOG_URL=mongodb://{{ vm_www_db_local_ip }}:27017/local'
+
+    - name: Перезапуск контейнеров
+      shell: |
+        cd /home/user/reaction-development-platform
+        make stop
+        make start

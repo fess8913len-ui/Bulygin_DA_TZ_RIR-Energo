@@ -1,0 +1,72 @@
+---
+- name: Настройка SSH доступа 
+  hosts: all
+  become: yes
+  vars:
+    username: user
+    ssh_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPGM2nq9ZzRDwziHH0Tz6xDU3ypdcqDEBTBqVdsI1KeL forTerraformYandex"
+  
+  tasks:
+    - name: Создать пользователя {{ username }}
+      user:
+        name: "{{ username }}"
+        groups: wheel  # для CentOS/RHEL используется группа wheel
+        shell: /bin/bash
+        append: yes
+        state: present
+
+    - name: Настроить sudo без пароля для группы wheel
+      lineinfile:
+        path: /etc/sudoers.d/wheel
+        line: "%wheel ALL=(ALL) NOPASSWD:ALL"
+        create: yes
+        mode: '0440'
+        validate: 'visudo -cf %s'
+
+    - name: Создать .ssh директорию для пользователя
+      file:
+        path: "/home/{{ username }}/.ssh"
+        state: directory
+        mode: '0700'
+        owner: "{{ username }}"
+        group: "{{ username }}"
+
+    - name: Добавить SSH ключ в authorized_keys
+      authorized_key:
+        user: "{{ username }}"
+        state: present
+        key: "{{ ssh_key }}"
+    - name: Запретить вход под root по SSH
+      lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^#?PermitRootLogin'
+        line: 'PermitRootLogin no'
+        backup: yes
+      notify: restart sshd
+
+    - name: Запретить аутентификацию по паролю
+      lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^#?PasswordAuthentication'
+        line: 'PasswordAuthentication no'
+      notify: restart sshd
+
+    - name: Включить аутентификацию по ключам (на всякий случай)
+      lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^#?PubkeyAuthentication'
+        line: 'PubkeyAuthentication yes'
+      notify: restart sshd
+
+    - name: Отключить пустые пароли
+      lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^#?PermitEmptyPasswords'
+        line: 'PermitEmptyPasswords no'
+      notify: restart sshd
+
+  handlers:
+    - name: restart sshd
+      systemd:
+        name: sshd
+        state: restarted

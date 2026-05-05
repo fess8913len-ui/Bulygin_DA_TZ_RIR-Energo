@@ -1,0 +1,89 @@
+---
+- name: Этап 1 - Базовая настройка
+  hosts: vm-www-db
+  become: yes
+
+  tasks:
+    - name: Установка базовых пакетов
+      package:
+        name:
+          - firewalld
+          - curl
+          - wget
+          - yum-utils
+          - git
+          - nginx
+        state: present
+    - name: Установка python3-pip
+      package:
+        name: python3-pip
+        state: present
+      become: yes
+
+    - name: Установка docker Python модуля
+      pip:
+        name: docker
+        state: present
+        executable: pip3
+      become: yes
+    - name: Установка docker Python модуля
+      pip:
+        name: docker-compose
+        state: present
+        executable: pip3
+      become: yes
+    - name: Запуск firewalld
+      systemd:
+        name: firewalld
+        state: started
+        enabled: yes
+
+    - name: Открыть порты для приложений
+      firewalld:
+        port: "{{ item }}"
+        permanent: yes
+        immediate: yes
+        state: enabled
+      loop:
+        - "22/tcp"      # SSH
+        - "80/tcp"      # Storefront
+        - "443/tcp"     # Admin panel
+        - "27017/tcp"   # Mongodb
+
+    - name: Проверка правил firewall
+      command: firewall-cmd --list-ports
+      register: firewall_ports
+      changed_when: false
+
+    - name: Вывод правил
+      debug:
+        msg: "Открыты порты: {{ firewall_ports.stdout }}"
+
+    # ============ УСТАНОВКА DOCKER (НОВАЯ ВЕРСИЯ) ============
+    - name: Добавление официального репозитория Docker
+      get_url:
+        url: https://download.docker.com/linux/centos/docker-ce.repo
+        dest: /etc/yum.repos.d/docker-ce.repo
+
+    - name: Установка Docker и Docker Compose Plugin
+      package:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-compose-plugin
+        state: present
+
+    - name: Запуск Docker
+      systemd:
+        name: docker
+        state: started
+        enabled: yes
+
+    - name: Добавление пользователя в группу docker
+      user:
+        name: user
+        groups: docker
+        append: yes
+
+

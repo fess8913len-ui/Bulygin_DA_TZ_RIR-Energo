@@ -1,0 +1,118 @@
+---
+- name: Этап 2 - Установка MongoDB 
+  hosts: vm-www-db
+  become: yes
+  become_user: root
+  vars:
+    vm_app_ip: "{{ groups['vm-app'][0] }}"
+    vm_www_db_ip: "{{ groups['vm-www-db'][0] }}"
+    mongo_dir: "/opt/mongodb"
+
+  tasks:
+    - name: Reset connection to apply group changes
+      meta: reset_connection
+
+
+    # ============ СОЗДАНИЕ ДИРЕКТОРИИ ============
+    - name: Создать директорию /opt/mongodb
+      file:
+        path: /opt/mongodb
+        state: directory
+        owner: user
+        group: user
+        mode: '0755'
+
+    # ============ КОПИРОВАНИЕ DOCKERFILE ============
+    - name: Копирование Dockerfile для MongoDB
+      copy:
+        dest: /opt/mongodb/Dockerfile
+        content: |
+          FROM centos:7
+
+          RUN sed -i 's/mirrorlist/#mirrorlist/g' /etc/yum.repos.d/CentOS-*.repo && \
+              sed -i 's|#baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|g' /etc/yum.repos.d/CentOS-*.repo
+
+          RUN cat > /etc/yum.repos.d/mongodb-org-4.4.repo << 'EOF'
+          [mongodb-org-4.4]
+          name=MongoDB Repository
+          baseurl=https://repo.mongodb.org/yum/redhat/7/mongodb-org/4.4/x86_64/
+          gpgcheck=1
+          enabled=1
+          gpgkey=https://www.mongodb.org/static/pgp/server-4.4.asc
+          EOF
+
+          RUN yum install -y mongodb-org && \
+              yum clean all
+
+          RUN mkdir -p /data/db && \
+              chown -R mongod:mongod /data/db
+
+          RUN sed -i 's/bindIp: 127.0.0.1/bindIp: 0.0.0.0/' /etc/mongod.conf
+
+          EXPOSE 27017
+
+          CMD ["mongod", "--config", "/etc/mongod.conf", "--replSet", "rs0"]
+        mode: '0644'
+
+    # ============ КОПИРОВАНИЕ DOCKER-COMPOSE.YML ============
+    - name: Копирование docker-compose.yml для MongoDB
+      copy:
+        dest: /opt/mongodb/docker-compose.yml
+        content: |
+          services:
+            mongodb:
+              build:
+                context: .
+                dockerfile: Dockerfile
+              container_name: mongodb
+              restart: always
+              ports:
+                - "27017:27017"
+              volumes:
+                - mongodb_data:/data/db
+
+          volumes:
+            mongodb_data:
+              driver: local
+        mode: '0644'
+
+    # ============ ЗАПУСК MONGODB ============
+    - name: Запуск MongoDB через docker compose
+      shell: |
+        cd {{ mongo_dir }}
+        docker compose down
+        docker compose up -d --build
+      become: yes
+      register: compose_result
+
+    - name: Ожидание готовности MongoDB
+      wait_for:
+        port: 27017
+        host: localhost
+        delay: 10
+        timeout: 60
+
+    - name: Инициализация replica set
+      shell: |
+        sleep 5
+        docker exec mongodb mongo --eval "rs.initiate()"
+      ignore_errors: yes
+
+    - name: Проверка статуса replica set
+      shell: |
+        docker exec mongodb mongo --eval "rs.status()"
+      register: rs_status
+      ignore_errors: yes
+
+    - name: Вывод статуса replica set
+      debug:
+        msg: "{{ rs_status.stdout_lines }}"
+
+    - name: Проверка MongoDB и получение списка БД
+      command: docker exec mongodb mongo --eval "db.adminCommand('listDatabases')"
+      register: mongo_dbs
+      changed_when: false
+
+    - name: Вывод списка баз данных
+      debug:
+        var: mongo_dbs.stdout_lines
